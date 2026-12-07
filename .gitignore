@@ -397,3 +397,23 @@ FodyWeavers.xsd
 # JetBrains Rider
 .idea/
 *.sln.iml
+
+# JetBrains Rider (shared run configurations in .run/ are kept)
+*.iml
+
+# OS generated files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Local, machine-specific configuration
+appsettings.Development.json
+appsettings.*.local.json
+appsettings.local.json
+
+# Secrets and environment files
+*.env
+.env.*
+secrets.json
