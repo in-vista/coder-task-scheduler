@@ -573,7 +573,72 @@ public class CommunicationsService : ICommunicationsService, IActionsService, IS
 	            {
 	                continue;
 	            }
+	            
+	            // Process suppressed recipients with reason "hard_bounced".
+	            data.TryGetProperty("suppressed_recipients", out var suppressedRecipients); 
+	            
+	            // Process validation errors, if any.
+				if (data.TryGetProperty("validation_errors", out var validationErrors) && validationErrors.ValueKind == JsonValueKind.Object)
+				{
+				    var invalidMessages = new Dictionary<int, string>();
 
+				    foreach (var validationError in validationErrors.EnumerateObject())
+				    {
+				        // Extract the original message index from e.g. "message.204".
+				        const string prefix = "message.";
+
+				        if (!validationError.Name.StartsWith(prefix, StringComparison.Ordinal) || !int.TryParse(validationError.Name[prefix.Length..], out var index) || index < 0 || index >= bulkEmails.Count)
+				        {
+					        await logService.LogError(logger, LogScopes.RunBody, communication.LogSettings, $"Bulk {bulkId}: invalid validation error index '{validationError.Name}'.", configurationServiceName, communication.TimeId, communication.Order);
+					        continue;
+				        }
+
+				        var errorMessages = new List<string>();
+
+				        if (validationError.Value.ValueKind == JsonValueKind.Object)
+				        {
+				            foreach (var field in validationError.Value.EnumerateObject())
+				            {
+				                if (field.Value.ValueKind != JsonValueKind.Array)
+				                    continue;
+
+				                foreach (var error in field.Value.EnumerateArray())
+				                {
+				                    if (error.ValueKind == JsonValueKind.String)
+				                    {
+				                        errorMessages.Add(error.GetString());
+				                    }
+				                }
+				            }
+				        }
+
+				        var errorMessage = errorMessages.Count > 0 ? string.Join("; ", errorMessages) : "Unknown validation error";
+				        invalidMessages[index] = errorMessage;
+				    }
+
+				    // Verify the expected number of messages before updating the database.
+				    if (messages.GetArrayLength() != bulkEmails.Count - invalidMessages.Count)
+				    {
+				        await logService.LogError(logger, LogScopes.RunBody, communication.LogSettings, $"Bulk {bulkId}: message count does not match after validation errors.", configurationServiceName, communication.TimeId, communication.Order);
+				        continue;
+				    }
+
+				    // Process invalid messages in descending order to preserve indexes.
+				    foreach (var invalidMessage in invalidMessages.OrderByDescending(x => x.Key))
+				    {
+				        var email = bulkEmails[invalidMessage.Key];
+
+				        // Replace the bulk status with the validation error.
+				        databaseConnection.ClearParameters();
+				        databaseConnection.AddParameter("status_code", "Validation error");
+				        databaseConnection.AddParameter("status_message", invalidMessage.Value);
+				        await databaseConnection.InsertOrUpdateRecordBasedOnParametersAsync(WiserTableNames.WiserCommunicationGenerated, email.Key);
+
+				        // Remove the invalid email from the list.
+				        bulkEmails.RemoveAt(invalidMessage.Key);
+				    }
+				}
+	  
 	            // Verify that the number of messages matches the batch.
 	            if (messages.GetArrayLength() != bulkEmails.Count)
 	            {
@@ -595,6 +660,46 @@ public class CommunicationsService : ICommunicationsService, IActionsService, IS
 	                    continue;
 
 	                var email = bulkEmails[i];
+	                
+	                // Check whether the message has suppressed recipients.
+	                if (suppressedRecipients.ValueKind == JsonValueKind.Object && suppressedRecipients.TryGetProperty(messageId, out var suppressedMessage) && suppressedMessage.TryGetProperty("to", out var recipients) && recipients.ValueKind == JsonValueKind.Array)
+	                {
+		                foreach (var recipient in recipients.EnumerateArray())
+		                {
+			                if (!recipient.TryGetProperty("reasons", out var reasons) || reasons.ValueKind != JsonValueKind.Array)
+			                {
+				                continue;
+			                }
+
+			                // Only process hard bounced recipients.
+			                var isHardBounce = reasons.EnumerateArray().Any(reason => reason.ValueKind == JsonValueKind.String && reason.GetString() == "hard_bounced");
+
+			                if (!isHardBounce)
+				                continue;
+
+			                if (!recipient.TryGetProperty("email", out var emailElement) || emailElement.ValueKind != JsonValueKind.String)
+			                {
+				                continue;
+			                }
+
+			                var emailAddress = emailElement.GetString();
+
+			                if (string.IsNullOrWhiteSpace(emailAddress))
+				                continue;
+
+			                // Register the hard bounced recipient as an opt-out.
+			                databaseConnection.ClearParameters();
+			                databaseConnection.AddParameter("communicationId", email.Key);
+			                databaseConnection.AddParameter("email", emailAddress);
+			                await databaseConnection.ExecuteAsync(@"	
+								INSERT IGNORE INTO cust_opt_out (account_id, email_address, reason) (
+									SELECT c.parent_item_id, ?email, 'hard bounce'
+									FROM wiser_communication_generated wcg
+									JOIN Customer_wiser_item c ON c.id=wcg.customer_id
+									WHERE wcg.id=?communicationId
+								)");
+		                }
+	                }
 
 	                // Add message ID to database.
 	                databaseConnection.ClearParameters();
@@ -894,7 +999,7 @@ WHERE
 								AND send_as_bulk = 1
 								AND provider = 'mailersend'
 							  	AND processed_date IS NOT NULL
-								AND processed_date>DATE_SUB(NOW(), INTERVAL 1 WEEK)
+								AND processed_date>DATE_SUB(NOW(), INTERVAL 1 WEEK)												
 							ORDER BY id");
 
         foreach (DataRow row in dataTable.Rows)
@@ -931,7 +1036,7 @@ WHERE
 		        if (names.Length > i) name = names[i];
 		        receiverAddresses.Add(new CommunicationReceiverModel()
 		        {
-			        Address = addresses[i],
+			        Address = addresses[i].Trim(),
 			        DisplayName = name
 		        });    
 	        }
