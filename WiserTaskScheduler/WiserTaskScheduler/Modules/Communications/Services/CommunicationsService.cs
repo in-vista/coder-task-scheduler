@@ -82,7 +82,9 @@ public class CommunicationsService : ICommunicationsService, IActionsService, IS
 		        if (communication.BulkSend && communication.SmtpSettings.Provider == EmailServiceProviders.MailerSendRestApi)
 		        {
 			        // Only bulk send if provider is MailerSend. Other providers don't support bulk sending.
-			        await GetBulkMailMessageIdsAsync(communication, databaseConnection, gclCommunicationsService, configurationServiceName);
+			        if (communication.GetBulkStatus)
+						await GetBulkMailMessageIdsAsync(communication, databaseConnection, gclCommunicationsService, configurationServiceName);
+			        
 			        return await ProcessBulkMailsAsync(communication, databaseConnection, gclCommunicationsService, configurationServiceName);
 		        }
 		        else

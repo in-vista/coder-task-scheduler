@@ -18,6 +18,11 @@ public class CommunicationModel : ActionModel
     /// Gets or sets if the direct or bulk communication must be processed
     /// </summary>
     public bool BulkSend { get; set; } = false;
+    
+    /// <summary>
+    /// Gets or sets if the message id's of bulk sending must be retrieved
+    /// </summary>
+    public bool GetBulkStatus { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the email address that needs to be used if errors occured.
